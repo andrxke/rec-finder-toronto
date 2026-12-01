@@ -1247,6 +1247,50 @@ main {
   transform: translateX(20px);
 }
 
+/* The custom time window in the Filters sheet. */
+.window-fields {
+  margin-top: 12px;
+}
+
+.window-pickers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: end;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.window-field .field-label {
+  margin-top: 0;
+}
+
+.window-to-word {
+  padding-bottom: 10px;
+  color: var(--muted);
+}
+
+.window-rule {
+  margin-top: 2px;
+}
+
+/* The active time filter on the results screen, removed with one tap. */
+.chip-removable {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  gap: 6px;
+  padding: 0 12px;
+}
+
+.chip-removable .icon {
+  width: 20px;
+  height: 20px;
+}
+
+.chip-removable:hover {
+  border-color: var(--text);
+}
+
 /* ---------- Centre details ---------- */
 
 .sheet-actions {

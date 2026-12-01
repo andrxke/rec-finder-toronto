@@ -77,6 +77,21 @@ Time of day, District, and a Group by centre switch. The sticky footer has "Rese
 "Show N sessions" button that shows a live count. Esc and Back close the sheet. Focus starts
 on the heading.
 
+### Time of day and custom window
+
+- Choices: Any time, Morning, Afternoon, Evening, Custom. All are off (dashed) with Next 2 hours.
+  Morning, Afternoon and Evening match by session start time.
+- Custom shows From and To pickers: 6:00 am to 11:00 pm in 30-minute steps, default 6:00–8:00 pm.
+  To options at or before From are disabled; moving From past To keeps the window's length.
+- A "Must finish by end time" switch (on by default) decides the rule. On: the session starts at
+  or after From and ends by To. Off: the session runs at any point between From and To. A line
+  under the switch says which rule is in use.
+- On results, an active time filter shows as a removable chip under the When chips
+  ("6:00–8:00 pm ×"), adds to the Filters badge count, and joins the summary line ("14 sessions
+  for adults, 6:00–8:00 pm."). The empty state offers "Any time of day".
+- URL hash: `tod=morning|afternoon|evening`, or `tod=1800-2000` for a custom window, plus
+  `fit=0` when the switch is off. Reset clears the window and turns the switch back on.
+
 ## 5. Map
 
 - An open-now pin is a filled circle and a later pin is a hollow ring with a thick stroke,
