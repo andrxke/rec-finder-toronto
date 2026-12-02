@@ -53,6 +53,13 @@ const TIME_OF_DAY = {
   afternoon: { label: 'Afternoon', from: 12 * 60, to: 17 * 60 },
   evening: { label: 'Evening', from: 17 * 60, to: MINUTES_PER_DAY },
 };
+const CUSTOM_TIME = 'custom';
+// The custom window's pickers cover every drop-in in the data (starts from 6 am,
+// ends by 11 pm) in half-hour steps.
+const WINDOW_FIRST_MINUTE = 6 * 60;
+const WINDOW_LAST_MINUTE = 23 * 60;
+const WINDOW_STEP_MINUTES = 30;
+const DEFAULT_WINDOW = { from: 18 * 60, to: 20 * 60 };
 
 // Category ids are fixed by CONTRACT.md. These plainer labels replace the
 // data file's labels, which stay as the fallback for any id added later.
@@ -79,7 +86,8 @@ const elements = Object.fromEntries([
   'result-summary', 'list-mode-button', 'map-mode-button', 'age-notice', 'results-list', 'show-more',
   'map', 'map-fallback', 'filters-sheet', 'filters-title', 'origin-current', 'geo-status', 'origin-form',
   'origin-input', 'origin-status', 'origin-centre', 'sheet-who-chips', 'activity-fieldset',
-  'activity-checks', 'tod-chips', 'tod-note', 'district-select', 'by-centre-switch', 'apply-filters',
+  'activity-checks', 'tod-chips', 'tod-note', 'window-fields', 'window-from', 'window-to', 'window-fit-switch',
+  'window-rule', 'time-chip-row', 'district-select', 'by-centre-switch', 'apply-filters',
   'centre-sheet', 'sheet-title', 'sheet-subtitle', 'sheet-body', 'last-updated', 'fixture-note',
 ].map((id) => [toCamelCase(id), document.getElementById(id)]));
 
@@ -398,6 +406,11 @@ function defaultState() {
     when: 'now',
     date: '',
     timeOfDay: '',
+    // Used when timeOfDay is CUSTOM_TIME: minutes after midnight, and whether a
+    // session must end by windowTo (true) or only overlap the window (false).
+    windowFrom: DEFAULT_WINDOW.from,
+    windowTo: DEFAULT_WINDOW.to,
+    windowFit: true,
     who: ANYONE,
     // "Show them" on the hidden-ages notice lifts the age filter for the
     // current view only, so it is neither stored nor put in the URL.
@@ -417,7 +430,12 @@ function serializeState() {
   if (state.groups.size) params.set('g', [...state.groups].join('|'));
   if (state.category && state.when !== 'now') params.set('when', state.when);
   if (state.when === 'date' && state.date) params.set('date', state.date);
-  if (state.timeOfDay) params.set('tod', state.timeOfDay);
+  if (state.timeOfDay === CUSTOM_TIME) {
+    params.set('tod', `${clockDigits(state.windowFrom)}-${clockDigits(state.windowTo)}`);
+    if (!state.windowFit) params.set('fit', '0');
+  } else if (state.timeOfDay) {
+    params.set('tod', state.timeOfDay);
+  }
   if (state.who !== ANYONE) params.set('who', state.who);
   if (state.district) params.set('district', state.district);
   if (state.near) params.set('near', '1');
@@ -444,7 +462,14 @@ function readStateFromHash() {
   if (WHEN_OPTIONS.some(([value]) => value === when)) next.when = when;
   next.date = /^\d{4}-\d{2}-\d{2}$/.test(params.get('date') || '') ? params.get('date') : '';
   if (next.when === 'date' && !next.date) next.date = isoDateFromDayNumber(todayOf(now));
-  next.timeOfDay = TIME_OF_DAY[params.get('tod')] ? params.get('tod') : '';
+  const timeOfDay = params.get('tod') || '';
+  const customWindow = parseWindow(timeOfDay);
+  if (customWindow) {
+    Object.assign(next, { timeOfDay: CUSTOM_TIME, windowFrom: customWindow.from, windowTo: customWindow.to });
+    next.windowFit = params.get('fit') !== '0';
+  } else {
+    next.timeOfDay = TIME_OF_DAY[timeOfDay] ? timeOfDay : '';
+  }
   next.who = parseWho(params.get('who')) || whoForAge(params.get('age')) || readStoredWho() || ANYONE;
   next.district = DISTRICTS.includes(params.get('district')) ? params.get('district') : '';
   next.near = params.get('near') === '1';
@@ -455,6 +480,24 @@ function readStateFromHash() {
   const centre = params.get('centre');
   next.centre = centre && catalog.locations[centre] ? centre : null;
   Object.assign(state, next);
+}
+
+// "1800" for 6:00 pm, as used in the URL hash.
+function clockDigits(minuteOfDay) {
+  return `${String(Math.floor(minuteOfDay / 60)).padStart(2, '0')}${String(minuteOfDay % 60).padStart(2, '0')}`;
+}
+
+function isWindowMinute(minute) {
+  return minute >= WINDOW_FIRST_MINUTE && minute <= WINDOW_LAST_MINUTE && minute % WINDOW_STEP_MINUTES === 0;
+}
+
+// Reads a custom window such as "1800-2000"; anything the pickers cannot show is ignored.
+function parseWindow(value) {
+  const match = /^(\d{2})(\d{2})-(\d{2})(\d{2})$/.exec(value);
+  if (!match) return null;
+  const from = Number(match[1]) * 60 + Number(match[2]);
+  const to = Number(match[3]) * 60 + Number(match[4]);
+  return isWindowMinute(from) && isWindowMinute(to) && from < to ? { from, to } : null;
 }
 
 function parseWho(value) {
@@ -575,9 +618,18 @@ function lowerBoundByStart(sessions, minute) {
 
 function passesPlaceAndTimeFilters(session) {
   if (state.timeOfDay && state.when !== 'now') {
-    const range = TIME_OF_DAY[state.timeOfDay];
-    const minuteOfDay = session.start - session.day * MINUTES_PER_DAY;
-    if (minuteOfDay < range.from || minuteOfDay >= range.to) return false;
+    const dayStart = session.day * MINUTES_PER_DAY;
+    const startMinute = session.start - dayStart;
+    if (state.timeOfDay === CUSTOM_TIME) {
+      const endMinute = session.end - dayStart;
+      const inWindow = state.windowFit
+        ? startMinute >= state.windowFrom && endMinute <= state.windowTo
+        : startMinute < state.windowTo && endMinute > state.windowFrom;
+      if (!inWindow) return false;
+    } else {
+      const range = TIME_OF_DAY[state.timeOfDay];
+      if (startMinute < range.from || startMinute >= range.to) return false;
+    }
   }
   if (state.district && catalog.locations[session.locationId].district !== state.district) return false;
   return true;
@@ -945,7 +997,7 @@ function render() {
 
 const REBUILT_CONTAINERS = '#home-who-chips, #open-now-list, #category-grid, #search-results, #group-row, '
   + '#when-chips, #age-notice, #results-list, #origin-current, #sheet-who-chips, #activity-checks, '
-  + '#tod-chips, #sheet-body';
+  + '#tod-chips, #time-chip-row, #sheet-body';
 const renderedHtml = new WeakMap();
 
 // Skipping identical rewrites keeps focus and scroll position in unchanged parts.
@@ -1176,6 +1228,7 @@ function renderResults() {
 
 function serializeFilterKey() {
   return JSON.stringify([state.category, [...state.groups], state.when, state.date, state.timeOfDay,
+    state.windowFrom, state.windowTo, state.windowFit,
     state.who, state.ignoreAge, state.district, state.near, state.origin && originParams(state.origin),
     state.byCentre]);
 }
@@ -1212,6 +1265,14 @@ function renderResultsHeader() {
   elements.dateLabel.hidden = state.when !== 'date';
   elements.dateInput.value = state.date;
 
+  const timeLabel = timeFilterApplies() ? timeFilterLabel() : '';
+  elements.timeChipRow.hidden = !timeLabel;
+  setHtml(elements.timeChipRow, timeLabel
+    ? `<button type="button" class="chip chip-removable" data-action="set-tod" data-value="">`
+      + `${iconHtml('clock')}<span><span class="visually-hidden">Time: </span>${escapeHtml(timeLabel)}</span>`
+      + `${iconHtml('close')}<span class="visually-hidden">, remove</span></button>`
+    : '');
+
   const activeCount = narrowingFilterCount() + Number(state.byCentre);
   elements.filterBadge.hidden = activeCount === 0;
   elements.filterBadge.innerHTML = activeCount ? `${activeCount}<span class="visually-hidden"> active</span>` : '';
@@ -1219,6 +1280,37 @@ function renderResultsHeader() {
   setPressed(elements.listModeButton, !state.showMap);
   setPressed(elements.mapModeButton, state.showMap);
   elements.resultsView.dataset.mode = state.showMap ? 'map' : 'list';
+}
+
+function timeFilterApplies() {
+  return Boolean(state.timeOfDay) && state.when !== 'now';
+}
+
+// "6:00–8:00 pm", or "11:30 am–1:00 pm" when the window crosses noon.
+function formatClockRange(from, to) {
+  const start = formatClock(from);
+  const end = formatClock(to);
+  const sameHalf = (from < 12 * 60) === (to < 12 * 60);
+  return `${sameHalf ? start.replace(/ (am|pm)$/, '') : start}–${end}`;
+}
+
+function timeFilterLabel() {
+  if (state.timeOfDay === CUSTOM_TIME) return formatClockRange(state.windowFrom, state.windowTo);
+  return TIME_OF_DAY[state.timeOfDay].label;
+}
+
+function timeFilterPhrase() {
+  if (!timeFilterApplies()) return '';
+  if (state.timeOfDay === CUSTOM_TIME) return `, ${formatClockRange(state.windowFrom, state.windowTo)}`;
+  return ` in the ${TIME_OF_DAY[state.timeOfDay].label.toLowerCase()}`;
+}
+
+function windowRuleText() {
+  const from = formatClock(state.windowFrom);
+  const to = formatClock(state.windowTo);
+  return state.windowFit
+    ? `Shows sessions that start at ${from} or later and end by ${to}.`
+    : `Shows sessions running at any point between ${from} and ${to}.`;
 }
 
 function resultCount() {
@@ -1232,7 +1324,7 @@ function renderResultSummary() {
     ? ' Closest to you.'
     : placeLabel ? ` Closest to ${escapeHtml(placeLabel)}.` : ' Soonest first.';
   elements.resultSummary.innerHTML = `<strong>${pluralize(resultCount(), state.byCentre ? 'centre' : 'session')}</strong>`
-    + `${audience ? ` for ${escapeHtml(audience)}` : ''}.${place}`;
+    + `${audience ? ` for ${escapeHtml(audience)}` : ''}${escapeHtml(timeFilterPhrase())}.${place}`;
 
   let notice = '';
   if (state.ignoreAge) {
@@ -1270,6 +1362,7 @@ function emptyStateHtml() {
   } else if (pickedDay !== null && pickedDay > lastDay) {
     message = `Schedule ends ${escapeHtml(formatShortDate(lastDay))}.`;
   } else {
+    if (timeFilterApplies()) actions.push(button('set-tod', '', 'Any time of day'));
     if (narrowingFilterCount()) actions.push(button('reset-filters', '', 'Clear filters'));
     if (state.when === 'now') actions.push(button('set-when', 'today', 'Later today'));
     if (state.when === 'now' || state.when === 'today') actions.push(button('set-when', 'tomorrow', 'Tomorrow'));
@@ -1449,8 +1542,15 @@ function renderFiltersSheet() {
     chipHtml('Any time', !state.timeOfDay, 'set-tod', '', { disabled: !timeOfDayApplies }),
     ...Object.entries(TIME_OF_DAY).map(([value, range]) =>
       chipHtml(range.label, state.timeOfDay === value, 'set-tod', value, { disabled: !timeOfDayApplies })),
+    chipHtml('Custom', state.timeOfDay === CUSTOM_TIME, 'set-tod', CUSTOM_TIME, { disabled: !timeOfDayApplies }),
   ].join(''));
   elements.todNote.hidden = timeOfDayApplies;
+  elements.windowFields.hidden = !timeOfDayApplies || state.timeOfDay !== CUSTOM_TIME;
+  elements.windowFrom.value = String(state.windowFrom);
+  elements.windowTo.value = String(state.windowTo);
+  for (const option of elements.windowTo.options) option.disabled = Number(option.value) <= state.windowFrom;
+  elements.windowFitSwitch.checked = state.windowFit;
+  elements.windowRule.textContent = windowRuleText();
 
   elements.districtSelect.value = state.district;
   elements.byCentreSwitch.checked = state.byCentre;
@@ -1498,9 +1598,17 @@ function handlePopState() {
   if (elements.filtersSheet.open) elements.filtersSheet.close();
 }
 
+// Moving the start to or past the end keeps the window's length, as far as the last slot allows.
+function setWindowStart(from) {
+  const length = state.windowTo - state.windowFrom;
+  const to = state.windowTo > from ? state.windowTo : Math.min(from + length, WINDOW_LAST_MINUTE);
+  updateState({ windowFrom: from, windowTo: to });
+}
+
 function resetFilters() {
   storeWho(ANYONE);
-  updateState({ who: ANYONE, ignoreAge: false, groups: new Set(), timeOfDay: '', district: '', byCentre: false });
+  updateState({ who: ANYONE, ignoreAge: false, groups: new Set(), timeOfDay: '', windowFit: true, district: '',
+    byCentre: false });
 }
 
 // A checkbox list where every box is ticked means no activity filter; unticking
@@ -1598,6 +1706,13 @@ function scheduleRowHtml(session, isPick, isForOtherAges) {
 function populateStaticControls() {
   elements.districtSelect.insertAdjacentHTML('beforeend',
     DISTRICTS.map((district) => `<option value="${escapeHtml(district)}">${escapeHtml(district)}</option>`).join(''));
+  const windowOption = (minute) => `<option value="${minute}">${formatClock(minute)}</option>`;
+  const windowMinutes = [];
+  for (let minute = WINDOW_FIRST_MINUTE; minute <= WINDOW_LAST_MINUTE; minute += WINDOW_STEP_MINUTES) {
+    windowMinutes.push(minute);
+  }
+  elements.windowFrom.innerHTML = windowMinutes.slice(0, -1).map(windowOption).join('');
+  elements.windowTo.innerHTML = windowMinutes.slice(1).map(windowOption).join('');
   const firstDay = todayOf(now);
   const lastDay = catalog.sessions.length ? catalog.sessions[catalog.sessions.length - 1].day : firstDay;
   elements.dateInput.min = isoDateFromDayNumber(firstDay);
@@ -1632,7 +1747,12 @@ const actionHandlers = {
     updateState({ when, date });
     if (when === 'date') elements.dateInput.focus();
   },
-  'set-tod': (button) => updateState({ timeOfDay: button.dataset.value }),
+  'set-tod': (button) => {
+    const removedFromResults = elements.timeChipRow.contains(button);
+    updateState({ timeOfDay: button.dataset.value });
+    // The chip disappears once removed, so keep keyboard focus nearby.
+    if (removedFromResults) document.getElementById('filters-button').focus();
+  },
   'set-who': (button) => {
     storeWho(button.dataset.value);
     updateState({ who: button.dataset.value, ignoreAge: false });
@@ -1733,6 +1853,9 @@ function bindEvents() {
   });
   elements.activityChecks.addEventListener('change', applyActivityChecks);
   elements.districtSelect.addEventListener('change', () => updateState({ district: elements.districtSelect.value }));
+  elements.windowFrom.addEventListener('change', () => setWindowStart(Number(elements.windowFrom.value)));
+  elements.windowTo.addEventListener('change', () => updateState({ windowTo: Number(elements.windowTo.value) }));
+  elements.windowFitSwitch.addEventListener('change', () => updateState({ windowFit: elements.windowFitSwitch.checked }));
   elements.byCentreSwitch.addEventListener('change', () => updateState({ byCentre: elements.byCentreSwitch.checked }));
 
   elements.originForm.addEventListener('submit', (event) => {
